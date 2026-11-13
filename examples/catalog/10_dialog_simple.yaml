@@ -1,0 +1,53 @@
+# 10 — Simple dialog: сбор параметров с валидацией и кнопками
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy cargo run -p yambo -- validate examples/catalog/10_dialog_simple.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+  limits:
+    rate: { window: 1m, max: 10 }
+
+datasources:
+  proc:
+    type: exec
+    argv: ["/bin/echo"]
+
+pipelines:
+  greet:
+    steps:
+      - id: e
+        datasource: proc
+        args: ["Hello", "{{ args.name }}", "age={{ args.age }}"]
+      - id: t
+        template: "{{ steps.e.stdout }}"
+
+handlers:
+  - on: { command: hello }
+    dialog: greet_args
+    pipeline: greet
+    progress: "⏳ Формирую приветствие..."
+
+dialogs:
+  greet_args:
+    description: Collect greeting parameters
+    expire: 5m
+    steps:
+      - id: name
+        question: "Как тебя зовут?"
+        validate:
+          type: text
+          error_message: "Имя не может быть пустым"
+      - id: age
+        question: "Сколько лет?"
+        validate:
+          type: int
+          min: 1
+          max: 150
+          error_message: "Возраст должен быть числом от 1 до 150"
+      - id: mood
+        question: "Какое настроение?"
+        choices:
+          - [ { text: "😊 Хорошее", value: "good" }, { text: "😐 Нормальное", value: "neutral" } ]

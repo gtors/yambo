@@ -1,0 +1,107 @@
+[package]
+name = "yambo-core"
+version = "0.1.0"
+edition = "2024"
+description = "yambo core: declarative bot spec, pipeline engine, datasource traits"
+
+[features]
+default = []
+# Datasources are opt-in: a build contains only the types a bot needs.
+# `full` turns everything on.
+postgres = ["sqlx/postgres"]
+mysql = ["sqlx/mysql"]
+sqlite = ["sqlx/sqlite"]
+clickhouse = []
+http = []
+llm = []
+exec = []
+redis = ["dep:redis"]
+s3 = ["dep:object_store"]
+plugin = []
+file = ["dep:csv"]
+prometheus = []
+influxdb = ["dep:csv"]
+vector = []
+smtp = ["dep:lettre"]
+imap = ["dep:imap"]
+vault = []
+# Event triggers (broker consumers).
+amqp = ["dep:lapin"]
+nats = ["dep:async-nats"]
+kafka = ["dep:rdkafka"]
+full = [
+    "postgres",
+    "mysql",
+    "sqlite",
+    "clickhouse",
+    "http",
+    "llm",
+    "exec",
+    "redis",
+    "s3",
+    "plugin",
+    "file",
+    "prometheus",
+    "influxdb",
+    "vector",
+    "smtp",
+    "imap",
+    "vault",
+    "amqp",
+    "nats",
+    "kafka",
+]
+
+[dependencies]
+async-trait = "0.1"
+async-nats = { version = "0.53", default-features = false, features = ["ring"], optional = true }
+axum = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures = "0.3"
+croner = "2"
+chrono-tz = "0.10"
+csv = { version = "1", optional = true }
+humantime = "2"
+imap = { version = "3.0.0-alpha.15", default-features = false, features = [
+    "rustls-tls",
+], optional = true }
+lapin = { version = "4", optional = true }
+# librdkafka is built from source (cmake-build) so the kafka feature has no
+# system dependency.
+rdkafka = { version = "0.40", default-features = false, features = [
+    "tokio",
+    "cmake-build",
+], optional = true }
+lettre = { version = "0.11", default-features = false, features = [
+    "tokio1-rustls-tls",
+    "smtp-transport",
+    "builder",
+    "hostname",
+], optional = true }
+minijinja = "2"
+mlua = { version = "0.10", features = ["lua54", "vendored", "serialize"] }
+wasmi = "0.31"
+object_store = { version = "0.11", features = ["aws"], optional = true }
+redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager"], optional = true }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "any",
+    "time",
+    "uuid",
+    "bigdecimal",
+    "json",
+] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "time", "process", "sync", "net", "macros", "signal"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+wat = "1"

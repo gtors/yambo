@@ -1,0 +1,62 @@
+# 07 — Fallbacks: datasource chains, pipeline fallback, failure_message
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy PG_DSN=... PG_REPLICA_DSN=... \
+#     cargo run -p yambo -- validate examples/catalog/07_fallbacks.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+  default_reply: "Сервис временно недоступен 🙏"
+
+datasources:
+  pg_primary:
+    type: postgres
+    dsn: ${PG_PRIMARY_DSN:-postgres://primary/app}
+    actions:
+      stats:
+        sql: "SELECT count() AS cnt FROM metrics"
+        params: []
+  pg_replica:
+    type: postgres
+    dsn: ${PG_REPLICA_DSN:-postgres://replica/app}
+    actions:
+      stats:
+        sql: "SELECT count() AS cnt FROM metrics"
+        params: []
+  pg_backup:
+    type: postgres
+    dsn: ${PG_BACKUP_DSN:-postgres://backup/app}
+    actions:
+      stats:
+        sql: "SELECT count() AS cnt FROM metrics"
+        params: []
+
+pipelines:
+  stats:
+    output: data
+    on_error:
+      fallback: stats_from_cache
+    failure_message: "⚠️ Статистика недоступна: {{ error }}"
+    steps:
+      - id: data
+        datasource: pg_primary
+        action: stats
+        params: {}
+        # Datasource fallback chain: primary → replica → backup
+        fallback_datasources: [pg_replica, pg_backup]
+
+  stats_from_cache:
+    steps:
+      - id: cached
+        datasource: pg_backup
+        action: stats
+        params: {}
+      - id: render
+        template: "📊 (из кэша) Записей: {{ steps.cached.rows[0].cnt }}"
+
+handlers:
+  - on: { command: stats }
+    pipeline: stats
+    progress: "⏳ Загружаю статистику..."

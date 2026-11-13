@@ -1,0 +1,46 @@
+[package]
+name = "yambo"
+version = "0.1.0"
+edition = "2024"
+description = "yambo CLI: run, validate and emit JSON Schema for declarative Telegram bots"
+
+[[bin]]
+name = "yambo"
+path = "src/main.rs"
+
+[features]
+default = ["full"]
+# Datasource support is opt-in: `--no-default-features --features postgres`
+# builds a bot binary with only the postgres datasource compiled in.
+full = ["yambo-core/full"]
+postgres = ["yambo-core/postgres"]
+mysql = ["yambo-core/mysql"]
+sqlite = ["yambo-core/sqlite"]
+clickhouse = ["yambo-core/clickhouse"]
+http = ["yambo-core/http"]
+llm = ["yambo-core/llm"]
+exec = ["yambo-core/exec"]
+redis = ["yambo-core/redis"]
+s3 = ["yambo-core/s3"]
+plugin = ["yambo-core/plugin"]
+file = ["yambo-core/file"]
+prometheus = ["yambo-core/prometheus"]
+influxdb = ["yambo-core/influxdb"]
+vector = ["yambo-core/vector"]
+smtp = ["yambo-core/smtp"]
+imap = ["yambo-core/imap"]
+vault = ["yambo-core/vault"]
+amqp = ["yambo-core/amqp"]
+nats = ["yambo-core/nats"]
+kafka = ["yambo-core/kafka"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+humantime = "2"
+schemars = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+yambo-core = { path = "../yambo-core", default-features = false }
+yambo-teloxide = { path = "../yambo-teloxide" }

@@ -1,0 +1,17 @@
+[package]
+name = "yambo-teloxide"
+version = "0.1.0"
+edition = "2024"
+description = "Telegram Bot API transport adapter for yambo, built on teloxide"
+
+[dependencies]
+async-trait = "0.1"
+futures = "0.3"
+teloxide = { version = "0.14", default-features = false, features = ["rustls", "macros", "webhooks", "webhooks-axum"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+tracing = "0.1"
+url = "2"
+yambo-core = { path = "../yambo-core" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }

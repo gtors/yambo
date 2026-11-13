@@ -1,0 +1,352 @@
+# 15 — Shop: полный сценарий магазина электроники
+#
+# Демонстрирует: inline-кнопки для навигации, callback-heavy interaction,
+# корзину в per-chat state, Lua для пагинации и управления корзиной,
+# dialog chain для оформления, /back и /cancel.
+#
+# Ограничение: фреймворк пока не поддерживает удаление произвольных
+# сообщений из спеки (нужен message ID tracking). Каждый "экран" — новое
+# сообщение. Редактирование доступно только для progress-сообщений.
+#
+# Корзина живёт в per-chat state: шаг updated_cart собирает новый массив
+# (Lua читает существующую корзину из ctx), а handler-level state.set
+# сохраняет его после пайплайна — state.set рендерится с шагами и видит
+# steps.updated_cart. Очистка корзины после заказа не автоматическая:
+# state.set безусловен, а заказ можно отменить на шаге confirm.
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy cargo run -p yambo -- validate examples/catalog/15_shop.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+  parse_mode: markdown
+
+datasources:
+  echo:
+    type: exec
+    argv: ["/bin/echo"]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Пайплайны: каждый обрабатывает один тип callback
+# Lua генерирует данные и inline-кнопки; state хранит корзину
+# ─────────────────────────────────────────────────────────────────────────────
+
+pipelines:
+  # Показать категории магазина
+  show_categories:
+    steps:
+      - id: t
+        template: |
+          🛍 *Магазин электроники*
+          Выбери категорию:
+
+  # Показать товары категории (с пагинацией через Lua)
+  show_products:
+    steps:
+      - id: page
+        lua:
+          script: |
+            local catalog = {
+              {id="p1", name="iPhone 15 Pro", price="99 900 ₽", cat="phones"},
+              {id="p2", name="Samsung S24 Ultra", price="119 900 ₽", cat="phones"},
+              {id="p3", name="MacBook Air M3", price="129 900 ₽", cat="laptops"},
+              {id="p4", name="ThinkPad X1 Carbon", price="149 900 ₽", cat="laptops"},
+              {id="p5", name="AirPods Pro 2", price="24 900 ₽", cat="audio"},
+              {id="p6", name="Sony WH-1000XM5", price="34 900 ₽", cat="audio"},
+            }
+            function transform(ctx)
+              local cat = ctx.category
+              local page = tonumber(ctx.page or "1")
+              local per_page = 1
+              local items = {}
+              for _, p in ipairs(catalog) do
+                if p.cat == cat then table.insert(items, p) end
+              end
+              local total_pages = math.max(1, math.ceil(#items / per_page))
+              page = math.min(page, total_pages)
+              local start_idx = (page - 1) * per_page + 1
+              local end_idx = math.min(start_idx + per_page - 1, #items)
+              local page_items = {}
+              for i = start_idx, end_idx do
+                if items[i] then table.insert(page_items, items[i]) end
+              end
+              return {
+                items = page_items,
+                page = page,
+                total_pages = total_pages,
+                category = cat,
+                has_next = page < total_pages,
+                has_prev = page > 1,
+              }
+            end
+          input: |
+            {
+              "category": "{{ args.category }}",
+              "page": "{{ args.page | default('1') }}"
+            }
+      - id: render
+        template: |
+          🛍 *{{ steps.page.category | upper }}* — стр. {{ steps.page.page }}/{{ steps.page.total_pages }}
+          {% for item in steps.page.items %}
+          ▪ {{ item.name }} — {{ item.price }}
+            ➕ Добавить: /add_{{ item.id }}
+          {% endfor %}
+          {% if steps.page.has_prev %}◀️ /prev_{{ steps.page.page | int - 1 }}_{{ steps.page.category }}{% endif %}
+          {% if steps.page.has_next %}▶️ /next_{{ steps.page.page | int + 1 }}_{{ steps.page.category }}{% endif %}
+
+  # Добавить товар в корзину (Lua читает корзину из state, добавляет, возвращает)
+  add_to_cart:
+    steps:
+      - id: product_info
+        lua:
+          script: |
+            local catalog = {
+              {id="p1", name="iPhone 15 Pro", price="99 900 ₽"},
+              {id="p2", name="Samsung S24 Ultra", price="119 900 ₽"},
+              {id="p3", name="MacBook Air M3", price="129 900 ₽"},
+              {id="p4", name="ThinkPad X1 Carbon", price="149 900 ₽"},
+              {id="p5", name="AirPods Pro 2", price="24 900 ₽"},
+              {id="p6", name="Sony WH-1000XM5", price="34 900 ₽"},
+            }
+            function transform(ctx)
+              local pid = ctx.product_id
+              for _, p in ipairs(catalog) do
+                if p.id == pid then return p end
+              end
+              return { name = "unknown", price = "0" }
+            end
+          input: |
+            {
+              "product_id": "{{ args.product_id }}"
+            }
+      - id: updated_cart
+        lua:
+          script: |
+            function transform(ctx)
+              -- ctx.cart приходит из JSON-массива в state и попадает
+              -- сюда уже как Lua-таблица
+              local cart = ctx.cart or {}
+              table.insert(cart, {
+                id = ctx.product.id,
+                name = ctx.product.name,
+                price = ctx.product.price,
+              })
+              return cart
+            end
+          input: |
+            {
+              "product": {{ steps.product_info | tojson }},
+              "cart": {{ state.cart | default("[]") }}
+            }
+      - id: confirm
+        template: |
+          ✅ Добавлено в корзину:
+          ▪ {{ steps.product_info.name }} — {{ steps.product_info.price }}
+          🛒 Товаров в корзине: /cart
+
+  # Показать корзину
+  show_cart:
+    steps:
+      - id: cart_data
+        lua:
+          script: |
+            function transform(ctx)
+              local cart = ctx.cart_items or {}
+              local total = 0
+              for _, item in ipairs(cart) do
+                total = total + tonumber(item.price:gsub("[%s₽]", ""))
+              end
+              return {
+                items = cart,
+                total = total,
+                empty = #cart == 0,
+              }
+            end
+          input: |
+            {
+              "cart_items": {{ state.cart | default("[]") }}
+            }
+      - id: render
+        template: |
+          {% if steps.cart_data.empty %}
+          🛒 Корзина пуста
+          {% else %}
+          🛒 *Корзина*
+          {% for item in steps.cart_data.items %}
+          ▪ {{ item.name }} — {{ item.price }}
+          {% endfor %}
+          ─────────
+          Итого: {{ steps.cart_data.total }} ₽
+
+          /checkout — оформить заказ
+          /clear_cart — очистить
+          {% endif %}
+
+  # Очистить корзину
+  clear_cart:
+    steps:
+      - id: t
+        template: "🗑 Корзина очищена"
+
+  # Финальный пайплайн: запускается после цепочки оформления
+  place_order:
+    steps:
+      - id: summary
+        when: "{{ args.confirm == 'pay' }}"
+        datasource: echo
+        args: ["ORDER", "addr={{ args.address }}", "method={{ args.method }}"]
+      - id: render
+        template: |
+          {% if args.confirm == 'pay' %}
+          ✅ *Заказ оформлен!*
+
+          📍 Доставка: {{ args.method }}
+          📍 Адрес: {{ args.address }}
+
+          [💳 Оплатить](https://pay.example.com/order/{{ run_id }})
+
+          _Спасибо за покупку!_
+          {% else %}
+          ❌ Заказ отменён. Корзина сохранена: /cart
+          {% endif %}
+
+handlers:
+  - on: { command: start }
+    reply:
+      text: |
+        🛍 *Магазин электроники*
+
+        /shop — открыть магазин
+        /cart — корзина
+        /checkout — оформить заказ
+        /clear_cart — очистить корзину
+        /back — назад (в диалогах)
+
+  - on: { command: shop }
+    reply:
+      text: "🛍 *Магазин электроники*\nВыбери категорию:"
+      markup:
+        inline:
+          - - text: "📱 Телефоны"
+              callback: "shop:phones"
+            - text: "💻 Ноутбуки"
+              callback: "shop:laptops"
+          - - text: "🎧 Аудио"
+              callback: "shop:audio"
+
+  # Показать товары категории
+  - on: { callback: "shop:phones" }
+    pipeline: show_products
+    args: { category: "phones", page: "1" }
+
+  - on: { callback: "shop:laptops" }
+    pipeline: show_products
+    args: { category: "laptops", page: "1" }
+
+  - on: { callback: "shop:audio" }
+    pipeline: show_products
+    args: { category: "audio", page: "1" }
+
+  # Пагинация: /next_N_category и /prev_N_category обрабатываются как команды.
+  # Regex capture groups недоступны как переменные, поэтому страница и
+  # категория разбираются из полного текста сообщения фильтрами.
+  - on:
+      regex: "^/next_(\\d+)_(\\w+)$"
+    pipeline: show_products
+    args:
+      page: "{{ message.text | replace('/next_', '') | split('_') | first }}"
+      category: "{{ message.text | replace('/next_', '') | split('_') | last }}"
+
+  - on:
+      regex: "^/prev_(\\d+)_(\\w+)$"
+    pipeline: show_products
+    args:
+      page: "{{ message.text | replace('/prev_', '') | split('_') | first }}"
+      category: "{{ message.text | replace('/prev_', '') | split('_') | last }}"
+
+  # Добавить в корзину (по product id)
+  - on: { callback: "add:p1" }
+    pipeline: add_to_cart
+    args: { product_id: "p1" }
+    state:
+      set:
+        cart: "{{ steps.updated_cart | tojson }}"
+  - on: { callback: "add:p2" }
+    pipeline: add_to_cart
+    args: { product_id: "p2" }
+    state:
+      set:
+        cart: "{{ steps.updated_cart | tojson }}"
+  - on: { callback: "add:p3" }
+    pipeline: add_to_cart
+    args: { product_id: "p3" }
+    state:
+      set:
+        cart: "{{ steps.updated_cart | tojson }}"
+  - on: { callback: "add:p4" }
+    pipeline: add_to_cart
+    args: { product_id: "p4" }
+    state:
+      set:
+        cart: "{{ steps.updated_cart | tojson }}"
+  - on: { callback: "add:p5" }
+    pipeline: add_to_cart
+    args: { product_id: "p5" }
+    state:
+      set:
+        cart: "{{ steps.updated_cart | tojson }}"
+  - on: { callback: "add:p6" }
+    pipeline: add_to_cart
+    args: { product_id: "p6" }
+    state:
+      set:
+        cart: "{{ steps.updated_cart | tojson }}"
+
+  # Корзина
+  - on: { command: cart }
+    pipeline: show_cart
+
+  - on: { command: clear_cart }
+    pipeline: clear_cart
+    state:
+      set:
+        cart: "[]"
+
+  # Оформление заказа: dialog chain
+  - on: { command: checkout }
+    dialog: delivery_method
+    pipeline: place_order
+    progress: "📦 Оформляю заказ..."
+
+  # Очистка корзины после заказа
+  - on: { command: orders }
+    reply: { text: "📦 Заказы: в разработке" }
+
+dialogs:
+  # Цепочка оформления: delivery → address → payment
+  delivery_method:
+    description: Шаг 1 — способ доставки
+    steps:
+      - id: method
+        question: "🚚 Способ доставки?"
+        choices:
+          - [ { text: "🚶 Самовывоз", value: "pickup" }, { text: "📦 Курьер", value: "courier" } ]
+    next: delivery_address
+
+  delivery_address:
+    description: Шаг 2 — адрес
+    steps:
+      - id: address
+        question: "📍 Адрес доставки:"
+        validate: { type: text, error_message: "Укажи адрес доставки" }
+    next: payment
+
+  payment:
+    description: Шаг 3 — подтверждение заказа (ссылку генерирует пайплайн)
+    steps:
+      - id: confirm
+        question: "💳 Подтверждаешь заказ?"
+        choices:
+          - [ { text: "✅ Да, оплатить", value: "pay" }, { text: "❌ Отмена", value: "cancel" } ]

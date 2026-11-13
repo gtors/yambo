@@ -1,0 +1,264 @@
+# Example yambo bot spec.
+#
+# Validate (no connections made):
+#   TELEGRAM_BOT_TOKEN=dummy ANALYTICS_DSN=postgres://dummy OPENAI_API_KEY=dummy \
+#     cargo run -p yambo -- validate examples/bot.yaml
+#
+# Run (needs a real token):
+#   TELEGRAM_BOT_TOKEN=... ANALYTICS_DSN=... OPENAI_API_KEY=... \
+#     cargo run -p yambo -- run examples/bot.yaml
+#
+# Environment references (${VAR}) are expanded at load time and are fail-fast:
+# every referenced variable must be set (or provide a default).
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+  parse_mode: markdown
+  access:
+    admins: []
+    # allowed_users: [123456]   # uncomment to restrict the bot to specific users
+  default_reply: "Unknown command. Try /help"
+
+# Metrics: Prometheus exposition endpoint (built-in counters + custom
+# metric steps). Uncomment to serve:
+#
+# bot:
+#   metrics:
+#     address: 0.0.0.0:9100
+#     path: /metrics
+
+# Persistence for per-chat state, context modes and active dialogs.
+# Defaults to in-memory (lost on restart). Uncomment one of:
+#
+# persistence:
+#   backend: sqlite
+#   url: sqlite://yambo.db
+#
+# persistence:
+#   backend: postgres
+#   url: ${YAMBO_PG_DSN}
+
+datasources:
+  # Works with no external services — used by the /uptime demo command.
+  proc:
+    type: exec
+    argv: ["/usr/bin/uptime"]
+    timeout: 5s
+
+  # Flagship datasource: connection + named parameterized queries.
+  # Requires a reachable PostgreSQL instance.
+  analytics:
+    type: postgres
+    dsn: ${ANALYTICS_DSN}
+    pool:
+      max: 5
+    timeout: 10s
+    actions:
+      active_users:
+        sql: |
+          SELECT date_trunc('day', created_at) AS day, count(*)::int AS cnt
+          FROM users
+          WHERE created_at >= $1 AND created_at < $2
+          GROUP BY 1 ORDER BY 1
+        params: [from, to]
+        cache:
+          ttl: 5m
+
+  # LLM datasource: any OpenAI-compatible API (OpenAI, Ollama, vLLM, ...).
+  # limits.per_day caps calls per user per UTC day (0 disables; scheduled
+  # runs draw from a shared "system" bucket).
+  brain:
+    type: llm
+    provider: openai-compatible
+    base_url: ${LLM_BASE_URL:-https://api.openai.com/v1}
+    api_key: ${OPENAI_API_KEY}
+    model: ${LLM_MODEL:-gpt-4o-mini}
+    defaults:
+      temperature: 0.3
+      max_tokens: 1000
+    limits:
+      per_day: 20
+
+  # HTTP datasource example (unused by the handlers below, kept for reference).
+  metrics_api:
+    type: http
+    base_url: https://api.example.com
+    timeout: 10s
+    headers:
+      Authorization: "Bearer ${METRICS_TOKEN:-dummy}"
+    actions:
+      latency:
+        method: GET
+        path: /latency
+        query:
+          window: "{{ args.to }}"
+        cache:
+          ttl: 2m
+
+pipelines:
+  # Demo pipeline: one exec step + a template step. No network needed.
+  uptime_check:
+    steps:
+      - id: up
+        datasource: proc
+        args: []
+      - id: render
+        template: |
+          🖥 *Uptime*
+
+          ```
+          {{ steps.up.stdout }}
+          ```
+
+  # Flagship pipeline: postgres rows → LLM summary → templated reply.
+  # Custom log steps emit structured tracing events within the run's span —
+  # visible as JSON lines with --log-format json (run_id auto-attached).
+  weekly_report:
+    description: Weekly activity summary
+    timeout: 2m
+    on_error: notify
+    failure_message: "⚠️ Отчёт не построился за {{ args.from }} — {{ args.to }}. Попробуй позже или обратись к админу."
+    steps:
+      # Fan-out: postgres + latency fetch run in parallel.
+      - id: users
+        datasource: analytics
+        action: active_users
+        params:
+          from: "{{ args.from }}"
+          to: "{{ args.to }}"
+        retry:
+          attempts: 3
+          backoff: 2s
+          max_backoff: 30s
+        cache:
+          ttl: 10m
+      - id: latency
+        when: "{{ args.scope == 'yes' }}"
+        datasource: metrics_api
+        action: latency
+        retry:
+          attempts: 2
+          backoff: 1s
+
+      # Custom log: fan-out phase complete.
+      - id: log_fetched
+        depends_on: [users]
+        when: "{{ steps.users.rows | length > 0 }}"
+        log:
+          level: info
+          message: "Fetched {{ steps.users.rows | length }} active user rows for {{ args.from }}"
+
+      # Fan-in: LLM summary waits for both branches.
+      - id: summary
+        depends_on: [users, latency]
+        datasource: brain
+        messages:
+          - role: system
+            content: "You are an analyst. Summarize the metrics briefly, in plain language."
+          - role: user
+            content: |
+              Daily active users for {{ args.from }} — {{ args.to }}:
+              {{ steps.users.rows | tojson }}
+
+              {% if steps.latency %}
+              Latency data: {{ steps.latency.body | tojson }}
+              {% endif %}
+      - id: log_summary_done
+        depends_on: [summary]
+        log:
+          level: info
+          message: "LLM summary generated ({{ steps.summary.usage.completion_tokens }} completion tokens)"
+
+      # Lua enrichment: process the raw data before rendering.
+      - id: enrich
+        depends_on: [log_summary_done]
+        lua:
+          script: |
+            function transform(data)
+              data.rows_count = #data.rows
+              data.has_data = #data.rows > 0
+              return data
+            end
+          input: '{{ steps.users.rows | tojson }}'
+
+      - id: render
+        depends_on: [enrich]
+        template: |
+          📊 *Report {{ args.from }} — {{ args.to }}*
+
+          {{ steps.summary.text }}
+
+          _rows: {{ steps.enrich.rows_count }} · has data: {{ steps.enrich.has_data }} · latency metrics: {{ args.scope }}_
+
+dialogs:
+  # Declarative parameter collection: answers become the pipeline's args.
+  # /report starts this dialog; /cancel (or any other command) aborts it.
+  report_args:
+    description: Collect report parameters
+    expire: 10m
+    steps:
+      - id: from
+        question: "📅 Start date (YYYY-MM-DD):"
+        validate:
+          type: date
+          error_message: "Need a date in YYYY-MM-DD form, e.g. 2026-11-01"
+      - id: to
+        question: "📅 End date (YYYY-MM-DD):"
+        validate:
+          type: date
+      - id: scope
+        question: "Include latency metrics in the summary?"
+        choices:
+          - [ { text: "Yes", value: "yes" }, { text: "No", value: "no" } ]
+
+handlers:
+  - on:
+      command: start
+    description: Welcome
+    reply:
+      text: |
+        Hello, {{ user.first_name | default("friend") }}!
+
+        Commands:
+        /uptime — server uptime demo
+        /help — this message
+
+  - on:
+      command: help
+    description: Help
+    reply:
+      text: |
+        *Commands*
+        /uptime — server uptime demo
+        /report — activity report (interactive; requires postgres + LLM env vars)
+        /cancel — cancel the active dialog
+
+  - on:
+      command: uptime
+    description: Server uptime demo
+    pipeline: uptime_check
+
+  - on:
+      command: report
+    description: Weekly activity report
+    dialog: report_args
+    pipeline: weekly_report
+    access: admins
+    progress: "⏳ Building the report..."
+
+  - on: "*"
+    reply:
+      text: "I did not understand that. Try /help"
+
+# Schedules fire pipelines without a user, delivering output to a chat the
+# bot can post in. Uncomment and fill in a real chat id to enable (missed
+# runs while the process was down do not fire):
+#
+# schedules:
+#   workday_uptime:
+#     cron: "0 9 * * 1-5"
+#     pipeline: uptime_check
+#     chat: -100123456789
+#     args: {}

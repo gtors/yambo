@@ -1,0 +1,73 @@
+# 05 — exec и plugin datasources
+#
+# exec: запуск системных бинарей (argv, без shell)
+# plugin: persistent subprocess с JSON-lines протоколом (Python/Go/Node...)
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy cargo run -p yambo -- validate examples/catalog/05_exec_and_plugin.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+
+# Реестр плагинов: команда в одном месте, её переиспользуют datasource'ы.
+plugins:
+  orders:
+    command: ["python3", "/srv/plugins/orders.py", "--serve"]
+    env: { PLUGIN_DB_URL: "${ORDERS_DB}" }
+    timeout: 30s
+
+datasources:
+  proc:
+    type: exec
+    argv: ["/usr/bin/uptime"]
+    timeout: 5s
+
+  # Plugin из реестра.
+  orders:
+    type: plugin
+    plugin: orders
+    actions:
+      get_order: {}
+      list_orders: {}
+      create_order: {}
+
+  # Тот же плагин, но команда задана прямо в datasource.
+  orders_inline:
+    type: plugin
+    command: ["python3", "/srv/plugins/orders.py", "--serve"]
+    env: { PLUGIN_DB_URL: "${ORDERS_DB}" }
+    timeout: 30s
+    actions:
+      get_order: {}
+
+pipelines:
+  order_status:
+    steps:
+      - id: status
+        datasource: orders
+        action: get_order
+        params: { order_id: "{{ args.order_id }}" }
+      - id: render
+        template: "📦 Заказ {{ args.order_id }}: {{ steps.status }}"
+    on_error:
+      fallback: order_fallback
+
+  order_fallback:
+    failure_message: "📦 Заказ временно недоступен, попробуй позже"
+    steps:
+      - id: t
+        template: "📦 Заказ {{ args.order_id }} обрабатывается"
+
+handlers:
+  - on: { command: order }
+    dialog: order_args
+    pipeline: order_status
+
+dialogs:
+  order_args:
+    steps:
+      - id: order_id
+        question: "🔢 Номер заказа:"
+        validate: { type: int, min: 1 }

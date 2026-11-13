@@ -1,0 +1,75 @@
+# 04 — Analytics datasources: ClickHouse + LLM
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy CH_URL=http://ch:8123 LLM_BASE_URL=http://llm:8000/v1 \
+#     cargo run -p yambo -- validate examples/catalog/04_analytics_datasources.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+
+datasources:
+  ch:
+    type: clickhouse
+    url: ${CH_URL:-http://clickhouse:8123}
+    database: analytics
+    user: ${CH_USER:-default}
+    password: ${CH_PASSWORD:-dummy}
+    actions:
+      events_by_day:
+        sql: |
+          SELECT day, count() AS cnt
+          FROM events
+          WHERE day >= {from:Date} AND day <= {to:Date}
+          GROUP BY day ORDER BY day
+        params: [from, to]
+        cache: { ttl: 5m }
+
+  brain:
+    type: llm
+    provider: openai-compatible
+    base_url: ${LLM_BASE_URL:-https://api.openai.com/v1}
+    api_key: ${OPENAI_API_KEY}
+    model: ${LLM_MODEL:-gpt-4o-mini}
+    limits: { per_day: 20 }
+    defaults: { temperature: 0.3, max_tokens: 500 }
+
+pipelines:
+  events_report:
+    on_error: notify
+    failure_message: "⚠️ Отчёт по событиям не построился: {{ error }}"
+    steps:
+      - id: events
+        datasource: ch
+        action: events_by_day
+        params: { from: "{{ args.from }}", to: "{{ args.to }}" }
+        cache: { ttl: 10m }
+      - id: log_count
+        depends_on: [events]
+        log:
+          level: info
+          message: "Got {{ steps.events.rows | length }} days of events"
+      - id: summary
+        depends_on: [log_count]
+        datasource: brain
+        messages:
+          - role: user
+            content: "Суммаризируй: {{ steps.events.rows | tojson }}"
+      - id: render
+        template: "📊 {{ steps.summary.text }}"
+
+handlers:
+  - on: { command: events }
+    dialog: events_args
+    pipeline: events_report
+
+dialogs:
+  events_args:
+    steps:
+      - id: from
+        question: "📅 От:"
+        validate: { type: date }
+      - id: to
+        question: "📅 До:"
+        validate: { type: date }

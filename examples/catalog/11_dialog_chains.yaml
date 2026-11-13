@@ -1,0 +1,59 @@
+# 11 — Dialog chains: цепочка форм для оформления заказа
+#
+# Ответы накапливаются через цепочку; /back — шаг назад, /cancel — отмена.
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy ORDERS_DB=... cargo run -p yambo -- validate examples/catalog/11_dialog_chains.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+
+datasources:
+  echo:
+    type: exec
+    argv: ["/bin/echo"]
+
+pipelines:
+  place_order:
+    steps:
+      - id: summary
+        datasource: echo
+        args: ["ORDER", "{{ args.item }}", "qty={{ args.qty }}", "method={{ args.method }}", "addr={{ args.address }}"]
+      - id: t
+        template: "📦 Заказ оформлен:\n{{ steps.summary.stdout }}"
+
+dialogs:
+  cart:
+    description: Шаг 1 — корзина
+    steps:
+      - id: item
+        question: "🛒 Что покупаем?"
+      - id: qty
+        question: "Сколько?"
+        validate: { type: int, min: 1 }
+    next: delivery
+
+  delivery:
+    description: Шаг 2 — способ доставки
+    steps:
+      - id: method
+        question: "🚚 Способ доставки?"
+        choices:
+          - [ { text: "🚶 Самовывоз", value: "pickup" }, { text: "📦 Доставка", value: "delivery" } ]
+    next: address
+
+  address:
+    description: Шаг 3 — адрес (только для доставки)
+    steps:
+      - id: address
+        question: "📍 Адрес доставки:"
+        validate: { type: text, error_message: "Укажи адрес" }
+    # terminal: запускает place_order со всеми накопленными ответами
+
+handlers:
+  - on: { command: shop }
+    dialog: cart
+    pipeline: place_order
+    progress: "🛒 Оформляю заказ..."

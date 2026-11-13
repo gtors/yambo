@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/yambo-core",
+    "crates/yambo-teloxide",
+    "crates/yambo",
+]
+# openbots/ is cloned Go reference material; it must never be built or
+# picked up by the workspace.
+exclude = ["openbots"]

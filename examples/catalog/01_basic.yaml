@@ -1,0 +1,76 @@
+# 01 — Basic bot: commands, replies, fallback, per-chat state
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy cargo run -p yambo -- validate examples/catalog/01_basic.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+  parse_mode: markdown
+  access:
+    admins: []
+  default_reply: "Не понял. Попробуй /help"
+
+datasources:
+  proc:
+    type: exec
+    argv: ["/usr/bin/uptime"]
+    timeout: 5s
+
+pipelines:
+  uptime:
+    steps:
+      - id: up
+        datasource: proc
+        args: []
+      - id: render
+        template: |
+          🖥 *Uptime*
+
+          ```
+          {{ steps.up.stdout }}
+          ```
+
+handlers:
+  - on: { command: start }
+    reply:
+      text: |
+        Привет, {{ user.first_name | default("friend") }}!
+
+        /uptime — аптайм сервера
+        /help — список команд
+
+  - on: { command: uptime }
+    pipeline: uptime
+
+  # Exact text match — простые триггеры без слэша
+  - on: "Как дела?"
+    reply: { text: "Отлично! 🚀" }
+
+  # Regex поверх текста сообщения
+  - on:
+      regex: "(?i)привет|hello|hi"
+    reply: { text: "И тебе привет! 👋" }
+
+  # Inline keyboard: кнопка с callback
+  - on: { command: buttons }
+    reply:
+      text: "Выбери действие:"
+      markup:
+        inline:
+          - - text: "Вариант A"
+              callback: "action:a"
+            - text: "Вариант B"
+              callback: "action:b"
+
+  # Callback handler: срабатывает на нажатие inline-кнопки
+  - on: { callback: "action:a" }
+    reply: { text: "Ты выбрал A" }
+
+  - on: { callback: "action:b" }
+    reply: { text: "Ты выбрал B" }
+
+  # Fallback: срабатывает если ничего выше не подошло
+  - on: "*"
+    reply: { text: "Не понял команду. /help — список" }

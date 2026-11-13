@@ -1,0 +1,47 @@
+# 13 — Schedules: cron-triggered pipelines
+#
+# Schedules запускают пайплайны без пользователя, доставляя результат
+# в указанный чат. Missed runs (пока процесс лежал) не запускаются.
+#
+# notify: changed_only — доставка только если вывод отличается от
+# предыдущего успешного прогона (дедуп cron-отчётов; маркер хранится
+# в StateStore и переживает рестарт на sqlite/postgres).
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy cargo run -p yambo -- validate examples/catalog/13_schedules.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+
+datasources:
+  proc:
+    type: exec
+    argv: ["/usr/bin/uptime"]
+    timeout: 5s
+
+pipelines:
+  morning_uptime:
+    steps:
+      - id: up
+        datasource: proc
+        args: []
+      - id: render
+        template: |
+          ☀️ *Доброе утро!*
+
+          ```
+          {{ steps.up.stdout }}
+          ```
+
+schedules:
+  # Стандартный 5-полевой cron в таймзоне tz (IANA-имя; по умолчанию —
+  # локальное время хоста). Missed runs (пока процесс лежал) не запускаются.
+  workday_morning:
+    cron: "0 9 * * 1-5"
+    tz: "Europe/Moscow"
+    pipeline: morning_uptime
+    chat: 12345  # replace with your chat id
+    args: {}
+    notify: changed_only  # не слать, если вывод не изменился

@@ -1,0 +1,73 @@
+# Event triggers: a pipeline runs for every message a broker delivers.
+#
+# The broker types live behind cargo features (amqp / nats / kafka); the
+# yambo binary ships with all of them (`full`).
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN:-demo-token}
+
+datasources:
+  analytics:
+    type: postgres
+    dsn: ${ANALYTICS_DSN:-postgres://localhost/app}
+    actions:
+      order_total:
+        sql: "SELECT sum(amount) AS total FROM orders WHERE id = $1"
+        params: [order_id]
+
+events:
+  # Kafka: consumer group 'yambo' on topic 'orders'.
+  orders:
+    type: kafka
+    brokers: ${KAFKA_BROKERS:-localhost:9092}
+    topic: orders
+    group: yambo
+    pipeline: on_order
+    chat: -100123456789
+    # Only created orders trigger the pipeline.
+    filter: "{{ event.payload.type == 'created' }}"
+    args:
+      source: kafka
+
+  # NATS: any subject under alerts.
+  alerts:
+    type: nats
+    url: ${NATS_URL:-nats://localhost:4222}
+    subject: alerts.>
+    pipeline: on_alert
+
+  # AMQP: a RabbitMQ queue.
+  jobs:
+    type: amqp
+    url: ${AMQP_URL:-amqp://guest:guest@localhost:5672/%2f}
+    queue: jobs
+    pipeline: on_job
+
+pipelines:
+  on_order:
+    steps:
+      - id: total
+        datasource: analytics
+        action: order_total
+        params:
+          order_id: "{{ event.payload.order_id }}"
+      - id: reply
+        template: |
+          🧾 Order {{ event.payload.order_id }}
+          Total: {{ steps.total.rows[0].total }}
+          (from {{ args.source }})
+
+  on_alert:
+    steps:
+      - id: text
+        template: "🚨 {{ event.payload.text }}"
+
+  on_job:
+    steps:
+      - id: log
+        log:
+          level: info
+          message: "job {{ event.payload.id }} received"
+      - id: text
+        template: "job {{ event.payload.id }} done"

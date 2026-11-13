@@ -1,0 +1,44 @@
+# Throttling: per-user token buckets (bot level and per handler), admin
+# exemption, a custom notice and outbound pacing.
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+  default_reply: "Unknown command. Try /status or /report."
+  access:
+    admins: [123456]
+  limits:
+    rate:
+      window: 1m
+      max: 10
+      exempt_admins: true
+      message: "⏳ Slow down — try again in {{ retry_after }}s."
+    concurrency:
+      max_runs: 4
+    outbound:
+      per_chat: 1s
+      global_max: 25
+      retries: 3
+
+datasources:
+  proc:
+    type: exec
+    argv: ["/usr/bin/uptime"]
+    timeout: 5s
+
+pipelines:
+  status:
+    steps:
+      - id: up
+        datasource: proc
+        args: []
+      - id: out
+        template: "🖥 {{ steps.up.stdout }}"
+
+handlers:
+  - on: { command: status }
+    pipeline: status
+  - on: { command: report }
+    pipeline: status
+    # Expensive command: its own bucket on top of the bot-level one.
+    rate: { window: 1h, max: 3 }

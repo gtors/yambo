@@ -1,0 +1,66 @@
+# 02 — SQL datasources: postgres, mysql, sqlite
+#
+# Каждый SQL datasource использует одинаковый формат named queries:
+# параметризованные bind'ы ($1, $2...), cache, fallback.
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy PG_DSN=... MYSQL_DSN=... cargo run -p yambo -- validate examples/catalog/02_sql_datasources.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+
+datasources:
+  pg:
+    type: postgres
+    dsn: ${PG_DSN:-postgres://localhost/app}
+    actions:
+      count_users:
+        sql: "SELECT count() AS cnt FROM users WHERE created_at >= $1"
+        params: [since]
+      top_users:
+        sql: "SELECT name, score FROM users ORDER BY score DESC LIMIT $1"
+        params: [limit]
+        cache: { ttl: 5m }
+
+  pg_replica:
+    type: postgres
+    dsn: ${PG_REPLICA_DSN:-postgres://replica/app}
+    actions:
+      count_users:
+        sql: "SELECT count() AS cnt FROM users WHERE created_at >= $1"
+        params: [since]
+
+  lite:
+    type: sqlite
+    path: ./data/local.db
+    actions:
+      all_items:
+        sql: "SELECT id, name FROM items"
+        params: []
+
+pipelines:
+  dashboard:
+    steps:
+      # SQL fallback: pg падает → mysql
+      - id: users
+        datasource: pg
+        action: count_users
+        params: { since: "{{ args.since }}" }
+        fallback_datasources: [pg_replica]
+      - id: render
+        template: |
+          👥 Пользователей: {{ steps.users.rows[0].cnt }}
+
+handlers:
+  - on: { command: dashboard }
+    dialog: dash_args
+    pipeline: dashboard
+
+dialogs:
+  dash_args:
+    steps:
+      - id: since
+        question: "📅 Дата начала:"
+        validate: { type: date }

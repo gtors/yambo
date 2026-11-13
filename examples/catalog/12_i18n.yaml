@@ -1,0 +1,41 @@
+# 12 — i18n: многоязычный бот с выбором языка
+#
+# /language показывает inline-кнопки выбора; выбор сохраняется per-chat.
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy cargo run -p yambo -- validate examples/catalog/12_i18n.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+  i18n:
+    default: en
+    languages: [en, ru]
+    messages:
+      welcome:
+        en: "Welcome, {{ user.first_name | default('friend') }}!"
+        ru: "Добро пожаловать, {{ user.first_name | default('friend') }}!"
+      help_text:
+        en: "Commands: /greet, /setlang"
+        ru: "Команды: /greet, /setlang"
+      status:
+        en: "Status: {{ lang }}"
+        ru: "Статус: {{ lang }}"
+
+handlers:
+  - on: { command: start }
+    reply:
+      text: "{{ t('welcome') }}\n{{ t('help_text') }}"
+
+  - on: { command: help }
+    reply: { text: "{{ t('help_text') }}" }
+
+  - on: { command: status }
+    reply: { text: "{{ t('status') }}" }
+
+  # Built-in /language: показывает кнопки, сохраняет выбор per-chat
+  # (если в каталоге 2+ языков; выбор переживает рестарт на sqlite/postgres)
+  - on: { command: language }
+    reply:
+      text: "🌐 /language — use the buttons below"

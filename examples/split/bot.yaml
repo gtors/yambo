@@ -1,0 +1,55 @@
+# Example of a multi-file bot spec using imports (Ansible-style static
+# semantics: content merges into the surrounding structure).
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy cargo run -p yambo -- validate examples/split/bot.yaml
+#
+# The root file mixes inline content with imports; imported files may import
+# further files, resolving paths relative to themselves.
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+  parse_mode: markdown
+  default_reply: "Unknown command. Try /help"
+
+datasources:
+  # Inline entry...
+  proc:
+    type: exec
+    argv: ["/usr/bin/uptime"]
+    timeout: 5s
+  # ...and imported entries merged alongside it.
+  import: datasources.yaml
+
+pipelines:
+  uptime_check:
+    steps:
+      - id: up
+        datasource: proc
+        args: []
+      - id: render
+        template: |
+          🖥 *Uptime*
+
+          ```
+          {{ steps.up.stdout }}
+          ```
+
+handlers:
+  # Inline handler...
+  - on:
+      command: start
+    description: Welcome
+    reply:
+      text: |
+        Hello!
+
+        Commands: /uptime
+  # ...imported handlers spliced in place (the file holds a list)...
+  - import: handlers/index.yaml
+  # ...and more inline content after them.
+  - on: "*"
+    reply:
+      text: "Unknown command. Try /help"

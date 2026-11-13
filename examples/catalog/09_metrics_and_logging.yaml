@@ -1,0 +1,55 @@
+# 09 — Metrics и logging: кастомные счётчики и structured logs из спеки
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy cargo run -p yambo -- validate examples/catalog/09_metrics_and_logging.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+  metrics:
+    address: 0.0.0.0:9100
+    path: /metrics
+
+datasources:
+  proc:
+    type: exec
+    argv: ["/bin/echo"]
+
+pipelines:
+  tracked_action:
+    steps:
+      # Кастомный счётчик: инкремент при каждом запуске
+      - id: count
+        metric:
+          name: my_bot_actions_total
+          labels:
+            action: "process"
+            user: "{{ user.username | default('anonymous') }}"
+          value: 1
+
+      # Кастомный structured log: виден в JSON-режиме с run_id
+      - id: audit
+        log:
+          level: info
+          message: "Action processed for {{ user.username }} (run {{ run_id }})"
+
+      - id: t
+        template: "✅ Действие выполнено (счётчик: {{ steps.count.total }})"
+
+  conditional_log:
+    output: check
+    steps:
+      - id: check
+        datasource: proc
+        args: ["status check"]
+      # Лог только при определённом условии
+      - id: warn_slow
+        when: "{{ steps.check.exit_code != 0 }}"
+        log:
+          level: warn
+          message: "Status check failed with code {{ steps.check.exit_code }}"
+
+handlers:
+  - on: { command: act }
+    pipeline: tracked_action

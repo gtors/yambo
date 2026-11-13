@@ -1,0 +1,95 @@
+# 06 — DAG pipelines: fan-out/fan-in с конкурентным выполнением
+#
+# Шаги без depends_on стартуют одновременно. Шаги с depends_on ждут все
+# зависимости. Отказ отменяет in-flight шаги и завершает пайплайн.
+#
+# trigger_rule управляет запуском зависимых шагов (Airflow-семантика):
+# all_success (по умолчанию) | all_done (зависимости завершились в любом
+# статусе — cleanup) | one_failed (что-то упало — алерт). Отказавший
+# deps требует on_error: continue на пайплайне, иначе стоп-политика
+# роняет пайплайн раньше алерта.
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy PG_DSN=... LLM_BASE_URL=... \
+#     cargo run -p yambo -- validate examples/catalog/06_dag_pipelines.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+
+datasources:
+  pg:
+    type: postgres
+    dsn: ${PG_DSN:-postgres://localhost/app}
+    actions:
+      active_users:
+        sql: "SELECT count() AS cnt FROM users WHERE active"
+        params: []
+      revenue:
+        sql: "SELECT sum(amount) AS total FROM payments"
+        params: []
+  slow_task:
+    type: exec
+    argv: ["/bin/sleep"]
+    timeout: 60s
+
+pipelines:
+  dashboard:
+    steps:
+      # Fan-out: три шага конкурентно
+      - id: users
+        datasource: pg
+        action: active_users
+        params: {}
+
+      - id: money
+        datasource: pg
+        action: revenue
+        params: {}
+
+      - id: slow_export
+        datasource: slow_task
+        args: ["5"]
+
+      # Fan-in: summary ждёт users + money, не ждёт slow_export
+      - id: summary
+        depends_on: [users, money]
+        template: "Users: {{ steps.users.rows[0].cnt }} · Revenue: {{ steps.money.rows[0].total }}"
+
+      # Финал ждёт ВСЁ (включая slow_export)
+      - id: render
+        depends_on: [summary, slow_export]
+        template: |
+          📊 {{ steps.summary }}
+
+          Экспорт завершён за 5 секунд.
+
+  # trigger_rule: алерт при отказе (one_failed), cleanup всегда (all_done)
+  guarded_dashboard:
+    on_error: continue
+    steps:
+      - id: users
+        datasource: pg
+        action: active_users
+        params: {}
+
+      - id: alert
+        depends_on: [users]
+        trigger_rule: one_failed
+        template: "⚠️ Дашборд частично не собрался: {{ steps.users.error }}"
+
+      - id: cleanup
+        depends_on: [users]
+        trigger_rule: all_done
+        template: "🧹 Cleanup выполнен"
+
+      - id: render
+        depends_on: [users, cleanup]
+        trigger_rule: all_done
+        template: |
+          {% if steps.users.error %}
+          {{ steps.cleanup }}
+          {% else %}
+          📊 Users: {{ steps.users.rows[0].cnt }} — {{ steps.cleanup }}
+          {% endif %}

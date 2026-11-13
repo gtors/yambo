@@ -1,0 +1,80 @@
+# 03 — NoSQL datasources: redis и S3
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy cargo run -p yambo -- validate examples/catalog/03_nosql_datasources.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+
+datasources:
+  cache:
+    type: redis
+    url: ${REDIS_URL:-redis://127.0.0.1:6379/0}
+    timeout: 5s
+    actions:
+      get_counter:
+        - GET
+        - "counter:{{ args.name }}"
+      incr_counter:
+        - INCR
+        - "counter:{{ args.name }}"
+
+  store:
+    type: s3
+    url: ${S3_URL:-s3://my-bucket}
+    endpoint: ${S3_ENDPOINT:-https://s3.amazonaws.com}
+    access_key_id: ${AWS_ACCESS_KEY_ID}
+    secret_access_key: ${AWS_SECRET_ACCESS_KEY}
+    timeout: 30s
+    actions:
+      save_report:
+        put:
+          key: "reports/{{ args.name }}.md"
+          body: "{{ steps.render }}"
+      load_report:
+        get: "reports/{{ args.name }}.md"
+      list_reports:
+        list: { prefix: "reports/" }
+
+pipelines:
+  incr:
+    steps:
+      - id: incr
+        datasource: cache
+        action: incr_counter
+        params: { name: "{{ args.name }}" }
+      - id: render
+        template: "Counter: {{ steps.incr }}"
+
+  upload:
+    steps:
+      - id: render
+        template: "Отчёт за {{ args.day }}"
+      - id: save
+        datasource: store
+        action: save_report
+        params: { name: "{{ args.day }}", day: "{{ args.day }}" }
+      - id: t
+        template: "✅ Загружено: {{ steps.save.key }} ({{ steps.save.size }} байт)"
+
+handlers:
+  - on: { command: counter }
+    dialog: counter_args
+    pipeline: incr
+
+  - on: { command: upload }
+    dialog: upload_args
+    pipeline: upload
+
+dialogs:
+  counter_args:
+    steps:
+      - id: name
+        question: "Имя счётчика:"
+  upload_args:
+    steps:
+      - id: day
+        question: "📅 За какую дату?"
+        validate: { type: date }

@@ -1,0 +1,8 @@
+# Моки для 17_dry_run.yaml: datasource → op → ответ.
+# Независимые операции (query/endpoint) — по имени; анонимные вызовы
+# (LLM, exec) — ключ default.
+analytics:
+  stats:
+    rows: [{cnt: 42}]
+brain:
+  default: "Onboarding is healthy: signups grew steadily."

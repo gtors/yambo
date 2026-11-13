@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check (all targets)
+        run: cargo check --workspace --all-targets
+      - name: Test (workspace)
+        run: cargo test --workspace
+      - name: Test (core, every feature)
+        run: cargo test -p yambo-core --features full
+      - name: Check a minimal build
+        run: |
+          cargo check -p yambo-core --no-default-features
+          cargo check -p yambo --no-default-features --features postgres,http,llm
+      - name: Validate the examples
+        # The example specs are also loaded by the test suite; this step
+        # exercises the CLI path with the same dummy environment.
+        run: |
+          export TELEGRAM_BOT_TOKEN=dummy ANALYTICS_DSN=postgres://u:p@localhost/db \
+            OPENAI_API_KEY=dummy ORDERS_DB=postgres://u:p@localhost/db \
+            AWS_ACCESS_KEY_ID=dummy AWS_SECRET_ACCESS_KEY=dummy
+          cargo run -p yambo -- validate examples/bot.yaml
+          cargo run -p yambo -- validate examples/split/bot.yaml

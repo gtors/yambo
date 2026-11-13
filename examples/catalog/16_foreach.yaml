@@ -1,0 +1,83 @@
+# 16 — foreach: итерация по массиву, bulk-операции
+#
+# foreach рендерит JSON-массив и запускает операцию шага (или вложенный
+# пайплайн) один раз на элемент; переменная цикла — {{ item }} или имя
+# из `as`. Результат шага — массив результатов в исходном порядке.
+# parallel + max_concurrent ограничивают конкурентность fan-out.
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy cargo run -p yambo -- validate examples/catalog/16_foreach.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+
+datasources:
+  sh:
+    type: exec
+    argv: ["/bin/echo"]
+
+pipelines:
+  # Источник строк — здесь Lua-заглушка; в реальном сценарии это
+  # строки из БД (steps.query.rows), файл из S3 или ответ HTTP API.
+  greet_all:
+    steps:
+      - id: rows
+        lua:
+          script: |
+            function transform(ctx)
+              return {
+                { name = "Ada", id = 1 },
+                { name = "Grace", id = 2 },
+                { name = "Linus", id = 3 },
+              }
+            end
+
+      # Последовательный рендер по элементу
+      - id: greet
+        foreach: "{{ steps.rows }}"
+        template: "👤 {{ item.name }} (id {{ item.id }})"
+
+      - id: render
+        template: |
+          {% for line in steps.greet %}
+          {{ line }}
+          {% endfor %}
+
+  # Вложенный пайплайн на каждый элемент: args-шаблоны видят переменную
+  # цикла (`as: who`)
+  per_item_pipeline:
+    steps:
+      - id: loop
+        foreach: '["A", "B"]'
+        as: who
+        pipeline: greet_one
+        args: { name: "{{ who }}" }
+      - id: render
+        template: "{{ steps.loop | tojson }}"
+
+  # Параллельный fan-out с ограничением конкурентности: 4 итерации,
+  # максимум 2 одновременно (защита внешнего сервиса от всплеска)
+  parallel_bulk:
+    steps:
+      - id: rows
+        lua:
+          script: |
+            function transform(ctx)
+              return { "h1", "h2", "h3", "h4" }
+            end
+      - id: ping
+        foreach: "{{ steps.rows }}"
+        parallel: true
+        max_concurrent: 2
+        datasource: sh
+        args: ["ping {{ item }}"]
+      - id: render
+        template: "Результаты: {{ steps.ping | tojson }}"
+
+
+  greet_one:
+    steps:
+      - id: t
+        template: "greet {{ args.name }}"

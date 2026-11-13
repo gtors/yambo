@@ -1,0 +1,41 @@
+# 08 — Lua transformations: sandboxed inline скрипты для сложных трансформаций
+#
+# Validate:
+#   TELEGRAM_BOT_TOKEN=dummy cargo run -p yambo -- validate examples/catalog/08_lua_transforms.yaml
+
+version: 1
+
+bot:
+  token: ${TELEGRAM_BOT_TOKEN}
+
+datasources:
+  proc:
+    type: exec
+    argv: ["/bin/echo"]
+
+pipelines:
+  enrich:
+    steps:
+      - id: raw
+        datasource: proc
+        args: ['{"name": "Ada", "level": 5, "tags": ["admin", "dev"]}']
+      - id: parsed
+        template: "{{ steps.raw.stdout | fromjson }}"
+      - id: transform
+        lua:
+          script: |
+            function transform(data)
+              data.display_name = data.name:upper()
+              data.is_admin = false
+              for _, tag in ipairs(data.tags) do
+                if tag == "admin" then data.is_admin = true end
+              end
+              data.level_label = data.level >= 5 and "senior" or "junior"
+              return data
+            end
+          input: "{{ steps.parsed }}"
+      - id: render
+        template: |
+          👤 *{{ steps.transform.display_name }}*
+          Admin: {{ steps.transform.is_admin }}
+          Level: {{ steps.transform.level }} ({{ steps.transform.level_label }})

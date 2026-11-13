@@ -1,0 +1,16 @@
+# Datasources imported by bot.yaml (merged into the datasources map).
+# A real setup can split further — this file could itself use `import:`.
+metrics_api:
+  type: http
+  base_url: https://api.example.com
+  timeout: 10s
+  headers:
+    Authorization: "Bearer ${METRICS_TOKEN:-dummy}"
+  actions:
+    latency:
+      method: GET
+      path: /latency
+      query:
+        window: "{{ args.window }}"
+      cache:
+        ttl: 2m

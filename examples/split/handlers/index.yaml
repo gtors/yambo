@@ -1,0 +1,12 @@
+# Handlers imported by bot.yaml: a list spliced into the parent handlers
+# list at the position of the `import` directive. Items here mix inline
+# handlers with further per-file imports.
+- on:
+    command: help
+  description: Help
+  reply:
+    text: |
+      *Commands*
+      /uptime — server uptime demo
+
+- import: uptime.yaml

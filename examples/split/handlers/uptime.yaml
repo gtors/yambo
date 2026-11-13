@@ -1,0 +1,6 @@
+# A single handler in its own file. In a list context a mapping counts as
+# one item, so single-handler files work without wrapping them in a list.
+on:
+  command: uptime
+description: Server uptime demo
+pipeline: uptime_check
