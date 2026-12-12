@@ -1,0 +1,362 @@
+name: Release
+
+# Builds the full-featured `yambo` binary (every datasource and event broker
+# compiled in) and packages it as .deb, .rpm and .pkg.tar.zst.
+#
+# Push a tag that matches the version in crates/yambo/Cargo.toml:
+#
+#     git tag v0.1.0 && git push origin v0.1.0
+#
+# The release is created as a draft, the packages and SHA256SUMS are uploaded
+# and only then is it published. A manual run (workflow_dispatch) does the
+# same build without touching the release: the packages end up in the run
+# artifacts.
+
+on:
+  push:
+    tags:
+      - v[0-9]+.*
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Package metadata. `license` is not set in Cargo.toml; this SPDX
+  # identifier goes into the rpm License tag and the PKGBUILD license array.
+  # A LICENSE file in the repository root is shipped in the packages
+  # automatically once it exists.
+  PKG_LICENSE: MIT
+  PKG_MAINTAINER: "gtors <gtors@users.noreply.github.com>"
+  PKG_HOMEPAGE: https://github.com/gtors/yambo
+  PKG_SUMMARY: Declarative YAML Telegram bot framework
+  PKG_RELEASE: 1
+
+jobs:
+  meta:
+    name: Resolve the version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      is_tag: ${{ steps.plan.outputs.is_tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["package"]["version"])' crates/yambo/Cargo.toml)
+          if [ "$EVENT_NAME" = push ]; then
+            tag=$REF_NAME
+            if [ "$tag" != "v$version" ]; then
+              echo "::error::tag $tag does not match the version in crates/yambo/Cargo.toml ($version); expected v$version"
+              exit 1
+            fi
+            is_tag=true
+          else
+            tag="v$version"
+            is_tag=false
+          fi
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "is_tag=$is_tag"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (full features)
+    needs: meta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Debian bookworm (glibc 2.36) rather than the runner image (glibc 2.39),
+    # so the packages install on Debian 12+, Ubuntu 22.04+, RHEL/Fedora 9+ and
+    # Arch. mirror.gcr.io is a Docker Hub mirror: the hub rate-limits the
+    # shared runner IPs; `debian:bookworm-slim` is the same image.
+    container: mirror.gcr.io/library/debian:bookworm-slim
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CARGO_TERM_COLOR: always
+    # A job that runs in a container defaults to `sh -e {0}`, and dash has no
+    # `pipefail`: `set -euo pipefail` would abort the step before it starts.
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      glibc_min: ${{ steps.stage.outputs.glibc_min }}
+    steps:
+      - name: Install the build dependencies
+        run: |
+          apt-get update
+          # git and ca-certificates serve checkout and rustup; the rest is
+          # what the `full` feature set compiles from source: librdkafka
+          # (cmake), Lua and bundled SQLite (cc), ring (cc).
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl git pkg-config
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Build
+        run: cargo build --release --locked -p yambo --features full
+      - name: Stage the package root
+        id: stage
+        run: |
+          set -euo pipefail
+          binary=target/release/yambo
+          "$binary" --version
+          # Highest glibc symbol version the binary needs; the deb's
+          # `libc6 (>= ...)` dependency is derived from it.
+          glibc_min=$(objdump -T "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -V | tail -n1 | cut -d_ -f2 || true)
+          echo "glibc_min=${glibc_min:-2.36}" >> "$GITHUB_OUTPUT"
+          ldd "$binary"
+          stage="$RUNNER_TEMP/rootfs"
+          install -d "$stage/usr/share/yambo/schema"
+          install -Dm755 "$binary" "$stage/usr/bin/yambo"
+          install -Dm644 README.md "$stage/usr/share/doc/yambo/README.md"
+          cp -a docs "$stage/usr/share/doc/yambo/docs"
+          cp -a examples "$stage/usr/share/yambo/examples"
+          "$binary" schema --out "$stage/usr/share/yambo/schema/yambo.schema.json"
+          for license in LICENSE LICENSE.md LICENSE.txt COPYING; do
+            if [ -f "$license" ]; then
+              install -Dm644 "$license" "$stage/usr/share/doc/yambo/$license"
+            fi
+          done
+          # The packages ship this tree as is; a tarball keeps the modes.
+          tar -C "$stage" -czf "$RUNNER_TEMP/yambo-rootfs-x86_64.tar.gz" .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: yambo-rootfs-x86_64
+          path: ${{ runner.temp }}/yambo-rootfs-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  package-deb:
+    name: Debian package
+    needs: [meta, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Install the packaging tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dpkg-dev
+      - uses: actions/download-artifact@v8
+        with:
+          name: yambo-rootfs-x86_64
+      - name: Build the package
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          GLIBC_MIN: ${{ needs.build.outputs.glibc_min }}
+        run: |
+          set -euo pipefail
+          pkg="$PWD/pkg"
+          mkdir -p "$pkg/DEBIAN"
+          tar -C "$pkg" -xzf yambo-rootfs-x86_64.tar.gz
+          cat > "$pkg/DEBIAN/control" <<EOF
+          Package: yambo
+          Version: ${VERSION}-${PKG_RELEASE}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: ${PKG_MAINTAINER}
+          Homepage: ${PKG_HOMEPAGE}
+          Depends: libc6 (>= ${GLIBC_MIN}), libgcc-s1
+          Description: ${PKG_SUMMARY}
+           yambo runs Telegram bots described by a declarative YAML spec: datasources
+           (postgres/http/llm/exec), pipelines and handlers.
+           .
+           This build has every datasource and event broker compiled in.
+          EOF
+          dpkg-deb --root-owner-group --build "$pkg" "yambo_${VERSION}-${PKG_RELEASE}_amd64.deb"
+      - name: Check the package
+        run: |
+          dpkg-deb --info yambo_*.deb
+          dpkg-deb --contents yambo_*.deb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-deb
+          path: yambo_*.deb
+          if-no-files-found: error
+
+  package-rpm:
+    name: RPM package
+    needs: [meta, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Install the packaging tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends binutils file rpm
+      - uses: actions/download-artifact@v8
+        with:
+          name: yambo-rootfs-x86_64
+      - name: Build the package
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          # rpm rejects "-" in Version.
+          rpm_version=${VERSION//-/_}
+          topdir="$PWD/rpmbuild"
+          mkdir -p "$topdir"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          cp yambo-rootfs-x86_64.tar.gz "$topdir/SOURCES/"
+          cat > "$topdir/SPECS/yambo.spec" <<EOF
+          %global debug_package %{nil}
+
+          Name:           yambo
+          Version:        ${rpm_version}
+          Release:        ${PKG_RELEASE}
+          Summary:        ${PKG_SUMMARY}
+          License:        ${PKG_LICENSE}
+          URL:            ${PKG_HOMEPAGE}
+          Packager:       ${PKG_MAINTAINER}
+          BuildArch:      x86_64
+          Source0:        yambo-rootfs-x86_64.tar.gz
+
+          %description
+          yambo runs Telegram bots described by a declarative YAML spec: datasources
+          (postgres/http/llm/exec), pipelines and handlers.
+
+          This build has every datasource and event broker compiled in.
+
+          %install
+          tar -C "%{buildroot}" -xf "%{SOURCE0}"
+
+          %files
+          %attr(0755,root,root) %{_bindir}/yambo
+          %{_docdir}/yambo
+          %{_datadir}/yambo
+          EOF
+          rpmbuild -bb --define "_topdir $topdir" --buildroot "$PWD/buildroot" "$topdir/SPECS/yambo.spec"
+          cp "$topdir"/RPMS/x86_64/*.rpm .
+      - name: Check the package
+        run: |
+          rpm -qpi yambo-*.rpm
+          rpm -qpR yambo-*.rpm
+          rpm -qpl yambo-*.rpm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-rpm
+          path: yambo-*.rpm
+          if-no-files-found: error
+
+  package-arch:
+    name: Arch package
+    needs: [meta, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Same mirror as the build job; `archlinux:latest` is the hub image.
+    container: mirror.gcr.io/library/archlinux:latest
+    # Same reason as the build job, plus `${VERSION//-/_}` below is a bash
+    # expansion that `sh` cannot be relied on to support.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install the packaging tools
+        run: pacman -Syu --noconfirm --needed base-devel
+      - uses: actions/download-artifact@v8
+        with:
+          name: yambo-rootfs-x86_64
+      - name: Build the package
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          # pacman rejects "-" in pkgver.
+          pkgver=${VERSION//-/_}
+          sha256=$(sha256sum yambo-rootfs-x86_64.tar.gz | cut -d' ' -f1)
+          # makepkg refuses to run as root, and a container job runs as root.
+          useradd -m builder
+          install -d -o builder -g builder /home/builder/build
+          cp yambo-rootfs-x86_64.tar.gz /home/builder/build/
+          cat > /home/builder/build/PKGBUILD <<EOF
+          pkgname=yambo
+          pkgver=${pkgver}
+          pkgrel=${PKG_RELEASE}
+          pkgdesc='${PKG_SUMMARY}'
+          arch=('x86_64')
+          url='${PKG_HOMEPAGE}'
+          license=('${PKG_LICENSE}')
+          depends=('glibc' 'gcc-libs')
+          options=('!debug')
+          source=('yambo-rootfs-x86_64.tar.gz')
+          sha256sums=('${sha256}')
+
+          package() {
+            tar -C "\$pkgdir" -xf "\$srcdir/yambo-rootfs-x86_64.tar.gz"
+          }
+          EOF
+          chown builder:builder /home/builder/build/PKGBUILD
+          su builder -c 'cd /home/builder/build && makepkg --noconfirm --nodeps --noprogressbar'
+          cp /home/builder/build/yambo-*.pkg.tar.zst .
+      - name: Install and smoke-test the package
+        run: |
+          set -euo pipefail
+          pacman -U --noconfirm yambo-*.pkg.tar.zst
+          yambo --version
+          yambo schema > /dev/null
+          pacman -Ql yambo
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-arch
+          path: yambo-*.pkg.tar.zst
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    needs: [meta, package-deb, package-rpm, package-arch]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pkg-deb
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: pkg-rpm
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: pkg-arch
+          path: dist
+      - name: Hash the packages
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum yambo_*.deb yambo-*.rpm yambo-*.pkg.tar.zst > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: yambo-SHA256SUMS
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+      - name: Create the draft release
+        if: needs.meta.outputs.is_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists, reusing it"
+          else
+            gh release create "$TAG" --draft --verify-tag --title "yambo $TAG" --generate-notes
+          fi
+      - name: Upload the packages and publish
+        if: needs.meta.outputs.is_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" dist/* --clobber
+          gh release edit "$TAG" --draft=false
