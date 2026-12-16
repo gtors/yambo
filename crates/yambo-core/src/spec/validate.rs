@@ -172,6 +172,27 @@ fn validate_version(spec: &BotSpec, expr: &Expr, errors: &mut Vec<String>) {
             }
         }
     }
+
+    if let Some(proxy) = &spec.bot.proxy {
+        let label = "bot.proxy";
+        // What reqwest accepts; SOCKS needs its `socks` feature, which the
+        // Telegram transport enables.
+        const SCHEMES: [&str; 6] = ["http", "https", "socks4", "socks4a", "socks5", "socks5h"];
+        match reqwest::Url::parse(proxy) {
+            Ok(u) => {
+                if !SCHEMES.contains(&u.scheme()) {
+                    errors.push(format!(
+                        "{label}: unsupported scheme '{}' (use one of: {})",
+                        u.scheme(),
+                        SCHEMES.join(", ")
+                    ));
+                } else if u.host_str().is_none_or(|h| h.is_empty()) {
+                    errors.push(format!("{label}: url '{proxy}' has no host"));
+                }
+            }
+            Err(e) => errors.push(format!("{label}: invalid url '{proxy}': {e}")),
+        }
+    }
 }
 
 fn validate_datasources(spec: &BotSpec, expr: &Expr, errors: &mut Vec<String>) {

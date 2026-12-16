@@ -2,6 +2,7 @@
 //!
 //! Implements `yambo_core::transport::Transport` over long polling
 //! (`getUpdates`), with outgoing chunking and the progress → edit flow.
+//! Both modes take an optional outgoing proxy (`bot.proxy`), SOCKS5 included.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -48,22 +49,30 @@ pub struct TeloxideTransport {
 }
 
 impl TeloxideTransport {
-    /// Long polling via `getUpdates` (the default mode).
-    pub fn new_polling(token: &str) -> Self {
-        TeloxideTransport {
-            bot: teloxide::Bot::new(token),
+    /// Long polling via `getUpdates` (the default mode). `proxy` is the
+    /// optional `bot.proxy` URL (http/https/socks5/…).
+    pub fn new_polling(token: &str, proxy: Option<&str>) -> Result<Self, TransportError> {
+        let bot = teloxide::Bot::with_client(token, build_client(proxy)?);
+        Ok(TeloxideTransport {
+            bot,
             source: Source::Polling {
                 offset: Mutex::new(0),
                 pending: Mutex::new(VecDeque::new()),
             },
-        }
+        })
     }
 
     /// Webhook mode: sets the webhook with Telegram, starts the built-in
     /// axum server on the configured address and bridges updates into a
-    /// channel. The server lives for the whole process lifetime.
-    pub async fn new_webhook(token: &str, cfg: &WebhookSpec) -> Result<Self, TransportError> {
-        let bot = teloxide::Bot::new(token);
+    /// channel. The server lives for the whole process lifetime. The proxy
+    /// applies to the outgoing Bot API calls (`set_webhook`, sends);
+    /// Telegram posts updates to the listener directly.
+    pub async fn new_webhook(
+        token: &str,
+        cfg: &WebhookSpec,
+        proxy: Option<&str>,
+    ) -> Result<Self, TransportError> {
+        let bot = teloxide::Bot::with_client(token, build_client(proxy)?);
         let url = url::Url::parse(&cfg.url)
             .map_err(|e| TransportError::new(format!("invalid webhook url '{}': {e}", cfg.url)))?;
         let address: std::net::SocketAddr = cfg
@@ -298,6 +307,39 @@ impl Transport for TeloxideTransport {
     }
 }
 
+/// Proxy schemes reqwest can dial; SOCKS needs its `socks` feature, which
+/// this crate enables.
+const PROXY_SCHEMES: [&str; 6] = ["http", "https", "socks4", "socks4a", "socks5", "socks5h"];
+
+/// The Telegram HTTP client: teloxide's default settings (the timeouts it
+/// tuned for long polling) plus an optional proxy. An explicit proxy
+/// replaces the client's environment proxy (`HTTPS_PROXY` / `ALL_PROXY`).
+fn build_client(proxy: Option<&str>) -> TransportResult<reqwest::Client> {
+    let mut builder = teloxide::net::default_reqwest_settings();
+    if let Some(raw) = proxy {
+        // `Proxy::all` only parses the URL: an unknown scheme would surface
+        // later, on the first request. Reject it here instead.
+        let url = reqwest::Url::parse(raw)
+            .map_err(|e| TransportError::new(format!("invalid proxy '{raw}': {e}")))?;
+        if !PROXY_SCHEMES.contains(&url.scheme()) {
+            return Err(TransportError::new(format!(
+                "invalid proxy '{raw}': unsupported scheme '{}' (use one of: {})",
+                url.scheme(),
+                PROXY_SCHEMES.join(", ")
+            )));
+        }
+        if url.host_str().is_none_or(|h| h.is_empty()) {
+            return Err(TransportError::new(format!("invalid proxy '{raw}': no host")));
+        }
+        let proxy = reqwest::Proxy::all(url)
+            .map_err(|e| TransportError::new(format!("invalid proxy '{raw}': {e}")))?;
+        builder = builder.proxy(proxy);
+    }
+    builder
+        .build()
+        .map_err(|e| TransportError::new(format!("building the Telegram HTTP client failed: {e}")))
+}
+
 /// Map a teloxide error, preserving Telegram's flood-control wait so the
 /// pacing layer can retry instead of dropping the message.
 fn to_transport_error(e: teloxide::RequestError) -> TransportError {
@@ -524,7 +566,7 @@ mod tests {
             path: None,
             secret_token: None,
         };
-        let err = TeloxideTransport::new_webhook("123456:token", &cfg)
+        let err = TeloxideTransport::new_webhook("123456:token", &cfg, None)
             .await
             .err()
             .expect("an unauthenticated listener must not start");
@@ -546,5 +588,29 @@ mod tests {
         );
         assert_eq!(next, Some(13));
         assert_eq!(pending.len(), 2, "odd ids map to nothing");
+    }
+
+    #[test]
+    fn proxy_urls_are_accepted_and_unknown_schemes_rejected() {
+        // Building a client does no I/O: the URL is only parsed.
+        assert!(build_client(None).is_ok());
+        for url in [
+            "socks5://127.0.0.1:1080",
+            "socks5://user:pass@127.0.0.1:1080",
+            "socks5h://127.0.0.1:1080",
+            "http://127.0.0.1:3128",
+            "https://127.0.0.1:3128",
+        ] {
+            assert!(build_client(Some(url)).is_ok(), "{url} should be accepted");
+        }
+        let err = build_client(Some("ftp://127.0.0.1:21")).unwrap_err();
+        assert!(
+            err.message.contains("invalid proxy") && err.message.contains("unsupported scheme"),
+            "unexpected error: {}",
+            err.message
+        );
+        assert!(build_client(Some("socks5://")).is_err());
+        assert!(build_client(Some("127.0.0.1:1080")).is_err());
+        assert!(TeloxideTransport::new_polling("123456:token", Some("ftp://127.0.0.1:21")).is_err());
     }
 }

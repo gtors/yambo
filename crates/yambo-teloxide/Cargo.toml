@@ -7,6 +7,9 @@ description = "Telegram Bot API transport adapter for yambo, built on teloxide"
 [dependencies]
 async-trait = "0.1"
 futures = "0.3"
+# `socks` is what lets `bot.proxy` use socks5://; TLS comes from teloxide's
+# `rustls` feature (one reqwest build for the whole graph).
+reqwest = { version = "0.12", default-features = false, features = ["socks"] }
 teloxide = { version = "0.14", default-features = false, features = ["rustls", "macros", "webhooks", "webhooks-axum"] }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 tracing = "0.1"

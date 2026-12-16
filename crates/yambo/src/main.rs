@@ -198,13 +198,21 @@ fn main() -> Result<()> {
                 .block_on(async {
                     anyhow::Ok(match &spec.bot.webhook {
                         Some(cfg) => Arc::new(
-                            yambo_teloxide::TeloxideTransport::new_webhook(&spec.bot.token, cfg)
-                                .await
-                                .context("webhook setup")?,
+                            yambo_teloxide::TeloxideTransport::new_webhook(
+                                &spec.bot.token,
+                                cfg,
+                                spec.bot.proxy.as_deref(),
+                            )
+                            .await
+                            .context("webhook setup")?,
                         ),
-                        None => Arc::new(yambo_teloxide::TeloxideTransport::new_polling(
-                            &spec.bot.token,
-                        )),
+                        None => Arc::new(
+                            yambo_teloxide::TeloxideTransport::new_polling(
+                                &spec.bot.token,
+                                spec.bot.proxy.as_deref(),
+                            )
+                            .context("telegram client setup")?,
+                        ),
                     })
                 })?;
             runtime

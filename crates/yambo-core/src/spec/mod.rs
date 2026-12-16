@@ -98,6 +98,13 @@ pub struct BotSettings {
     /// Webhook update mode; absent = long polling.
     #[serde(default)]
     pub webhook: Option<WebhookSpec>,
+    /// Outgoing proxy for the Telegram Bot API connection, e.g.
+    /// `socks5://user:pass@host:1080` or `http://host:3128`. Absent = no
+    /// explicit proxy (the HTTP client's `HTTPS_PROXY` / `ALL_PROXY` /
+    /// `NO_PROXY` environment variables still apply). Usually a `${VAR}`
+    /// reference so credentials stay out of the YAML.
+    #[serde(default)]
+    pub proxy: Option<String>,
     /// Message catalog for per-user localization; absent = no i18n (and no
     /// built-in `/language` command).
     #[serde(default)]

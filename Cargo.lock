@@ -5290,7 +5290,7 @@ dependencies = [
 
 [[package]]
 name = "yambo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -5345,6 +5345,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "futures",
+ "reqwest",
  "teloxide",
  "tokio",
  "tracing",

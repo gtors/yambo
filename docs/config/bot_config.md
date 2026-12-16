@@ -31,6 +31,7 @@ bot:
     admins: []              # user ids; admins always pass every rule
     allowed_users: []       # empty = the bot answers everyone
   default_reply: "Unknown command"   # sent when nothing matched / access denied
+  # proxy: ${BOT_PROXY}   # optional; socks5://… or http://… for the Bot API connection
 
 datasources:               # named connections + named operations
   ...
@@ -335,6 +336,31 @@ reload changes everything except it.
 `secret_token` is **mandatory**: without it anyone who guesses the URL can
 feed the bot updates, so validation rejects a webhook that omits it and the
 transport refuses to start. Keep it in the environment, never in the YAML.
+
+## Proxy
+
+All Bot API traffic can go through an HTTP or SOCKS proxy:
+
+```yaml
+bot:
+  proxy: ${BOT_PROXY}   # socks5://user:pass@host:1080 | socks5h://host:1080 | http://host:3128
+```
+
+Schemes: `http`, `https`, `socks4`, `socks4a`, `socks5`, `socks5h`; SOCKS
+defaults to port 1080 when the URL omits it. `socks5h` resolves the hostname
+at the proxy (what you usually want when DNS itself is the problem).
+Credentials in the URL (`user:pass@`) are sent to the proxy as username/password
+auth — keep them in the environment, never in the YAML.
+
+The proxy is fixed for the process, like the token and the transport mode:
+SIGHUP reload does not rebind it. It covers the Telegram connection only —
+datasource clients keep their own settings. In webhook mode it applies to the
+outgoing calls (`set_webhook`, sends); Telegram posts updates to the listener
+directly.
+
+Without `bot.proxy` the HTTP client still honours the usual `HTTPS_PROXY`,
+`ALL_PROXY` and `NO_PROXY` environment variables; setting `bot.proxy`
+replaces them for the Telegram connection.
 
 ## Hot reload
 

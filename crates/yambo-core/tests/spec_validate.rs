@@ -1443,3 +1443,33 @@ handlers:
     assert!(err.contains("unknown field"), "unexpected error: {err}");
     assert!(err.contains("on_failure"), "unexpected error: {err}");
 }
+
+#[test]
+fn proxy_accepts_socks5_and_http() {
+    let src = valid_bot("t1").replace(
+        "token: t1",
+        "token: t1\n  proxy: socks5://user:pass@127.0.0.1:1080",
+    );
+    let spec = load_spec_from_str(&src).unwrap();
+    assert_eq!(
+        spec.bot.proxy.as_deref(),
+        Some("socks5://user:pass@127.0.0.1:1080")
+    );
+    let src = valid_bot("t1").replace("token: t1", "token: t1\n  proxy: http://127.0.0.1:3128");
+    assert!(load_spec_from_str(&src).is_ok());
+}
+
+#[test]
+fn proxy_with_an_unsupported_scheme_is_rejected() {
+    let src = valid_bot("t1").replace("token: t1", "token: t1\n  proxy: ftp://127.0.0.1:21");
+    let err = load_spec_from_str(&src).unwrap_err().to_string();
+    assert!(err.contains("bot.proxy"), "unexpected error: {err}");
+    assert!(err.contains("unsupported scheme"), "unexpected error: {err}");
+}
+
+#[test]
+fn proxy_without_a_host_is_rejected() {
+    let src = valid_bot("t1").replace("token: t1", "token: t1\n  proxy: socks5://");
+    let err = load_spec_from_str(&src).unwrap_err().to_string();
+    assert!(err.contains("bot.proxy"), "unexpected error: {err}");
+}
