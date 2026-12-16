@@ -3,19 +3,23 @@ name: Release
 # Builds the full-featured `yambo` binary (every datasource and event broker
 # compiled in) and packages it as .deb, .rpm and .pkg.tar.zst.
 #
-# Push a tag that matches the version in crates/yambo/Cargo.toml:
+# Push a tag that matches the version in crates/yambo/Cargo.toml, with or
+# without the `v` prefix:
 #
 #     git tag v0.1.0 && git push origin v0.1.0
+#     git tag 0.1.0 && git push origin 0.1.0
 #
 # The release is created as a draft, the packages and SHA256SUMS are uploaded
-# and only then is it published. A manual run (workflow_dispatch) does the
+# and only then is it published; the release assets are the .deb, .rpm and
+# .pkg.tar.zst files themselves. A manual run (workflow_dispatch) does the
 # same build without touching the release: the packages end up in the run
-# artifacts.
+# artifacts, which GitHub always stores and serves as zip archives.
 
 on:
   push:
     tags:
       - v[0-9]+.*
+      - '[0-9]+.*'
   workflow_dispatch:
 
 permissions:
@@ -55,8 +59,8 @@ jobs:
           version=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["package"]["version"])' crates/yambo/Cargo.toml)
           if [ "$EVENT_NAME" = push ]; then
             tag=$REF_NAME
-            if [ "$tag" != "v$version" ]; then
-              echo "::error::tag $tag does not match the version in crates/yambo/Cargo.toml ($version); expected v$version"
+            if [ "$tag" != "$version" ] && [ "$tag" != "v$version" ]; then
+              echo "::error::tag $tag does not match the version in crates/yambo/Cargo.toml ($version); expected $version or v$version"
               exit 1
             fi
             is_tag=true
@@ -343,6 +347,9 @@ jobs:
         if: needs.meta.outputs.is_tag == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          # This job never checks the repository out, so gh has no git remote
+          # to infer the target repository from.
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.meta.outputs.tag }}
         run: |
           set -euo pipefail
@@ -355,6 +362,7 @@ jobs:
         if: needs.meta.outputs.is_tag == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.meta.outputs.tag }}
         run: |
           set -euo pipefail
