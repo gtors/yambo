@@ -17,4 +17,4 @@ url = "2"
 yambo-core = { path = "../yambo-core" }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
